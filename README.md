@@ -69,7 +69,7 @@ python mitbih_v5_resnet_lstm_rr_gradcam.py
 
 ## Evaluation Results (Recorded Runs)
 
-The following metrics are from the run log `DongWookProject2-Results.txt`:
+The following metrics are from the run log `mit-bih-arrhythmia-Results.txt`:
 
 | Version | Test Accuracy | Macro F1 |
 |---|---:|---:|
