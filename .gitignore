@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+*.so
+*.dll
+
+# Virtual environments
+.venv/
+venv/
+
+# PyTorch / checkpoints
+*.pt
+*.pth
+*.ckpt
+
+# Training/evaluation artifacts
+*.npz
+*.png
+gradcam_outputs/
+
+# Dataset (keep locally; too large for GitHub)
+mit-bih-arrhythmia-database-1.0.0/
+
+# CSVs (often large / derived)
+*.csv
+
+# IDE / editor
+.vscode/
+.idea/
+.cursor/
+
