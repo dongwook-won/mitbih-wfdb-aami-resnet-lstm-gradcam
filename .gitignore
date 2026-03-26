@@ -17,10 +17,11 @@ venv/
 # Training/evaluation artifacts
 *.npz
 *.png
-gradcam_outputs/
+artifacts/
 
 # Dataset (keep locally; too large for GitHub)
 mit-bih-arrhythmia-database-1.0.0/
+data/
 
 # CSVs (often large / derived)
 *.csv

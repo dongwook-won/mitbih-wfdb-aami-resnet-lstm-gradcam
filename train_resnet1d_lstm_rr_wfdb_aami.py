@@ -1,17 +1,16 @@
 """
 MIT-BIH Arrhythmia (PhysioNet WFDB) — V4: ResNet-1D + LSTM + RR-interval feature
 
-목표
-- V3에서 관측된 "arrhythmia 과다 예측(precision 저하)"를 줄이기 위해
-  1) morphology(심장 박 모양) 특징: ResNet-1D
-  2) intra-beat/temporal dynamics: LSTM(ResNet feature sequence over time)
-  3) inter-beat context(직전 박과의 간격): RR interval(이전 R-peak 대비 간격)을 명시적으로 주입
-  을 결합합니다.
+Goal:
+- Reduce the "arrhythmia over-prediction (low precision)" observed in V3 by combining:
+  1) morphology features: ResNet-1D backbone
+  2) intra-beat temporal dynamics: LSTM over the ResNet feature sequence
+  3) inter-beat context: explicit RR interval injection (time since previous beat)
 
-핵심 요구사항(중요)
-- AAMI inter-patient split(DS1/DS2)을 반드시 patient record ID 기준으로 강제합니다.
-  같은 환자(record)의 박이 train과 test에 섞이면 데이터 누수(leakage)가 발생할 수 있습니다.
-- SMOTE를 사용하지 않습니다.
+Critical requirements:
+- Enforce the AAMI inter-patient split (DS1/DS2) at the patient record ID level.
+  Mixing beats from the same record across train and test can cause data leakage.
+- No SMOTE.
 """
 
 from __future__ import annotations
@@ -29,7 +28,7 @@ from torch.utils.data import DataLoader, TensorDataset
 try:
     import wfdb
 except ImportError as e:
-    raise SystemExit("wfdb 패키지가 필요합니다. 설치: pip install wfdb\n" + str(e)) from e
+    raise SystemExit("The `wfdb` package is required. Install with: pip install wfdb\n" + str(e)) from e
 
 
 # -----------------------------
@@ -42,7 +41,7 @@ LEARNING_RATE = 0.001
 NUM_EPOCHS = 10
 RANDOM_SEED = 42
 
-# AAMI DS1/DS2 (요구사항 고정)
+# AAMI DS1/DS2 (fixed)
 DS1 = [
     101, 106, 108, 109, 112, 114, 115, 116, 118, 119, 122, 124,
     201, 203, 205, 207, 208, 209, 215, 220, 223, 230,
@@ -61,7 +60,7 @@ def set_seed(seed: int) -> None:
 
 
 def find_mitdb_root(start: Path) -> Path | None:
-    """RECORDS 파일이 있는 mitdb 루트를 찾아 반환합니다."""
+    """Find the mitdb root directory containing the `RECORDS` file."""
     if (start / "RECORDS").is_file():
         return start
     for cand in start.rglob("RECORDS"):
@@ -89,7 +88,7 @@ def symbol_to_aami_class(sym: str) -> int | None:
 
 
 def normalize_beat(seg: np.ndarray) -> np.ndarray:
-    """각 heartbeat window을 min-max 정규화해 스케일 차이를 줄입니다."""
+    """Min-max normalize each heartbeat window to reduce scale variance."""
     seg = seg.astype(np.float64)
     mn, mx = seg.min(), seg.max()
     if mx - mn < 1e-8:
@@ -110,11 +109,11 @@ def read_records_list(record_root: Path) -> list[str]:
 
 def extract_beats_with_rr(record_name: str, record_root: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    record의 atr beat들을 바탕으로:
-    - 각 beat: R-peak 위치(atr sample) 중심으로 WINDOW_LEN 고정 윈도우를 잘라 morphology 입력 생성
-    - 각 beat의 RR interval: 직전 beat(R-peak)와의 거리(샘플 수 -> 초)
+    From a record's `.atr` annotations:
+    - For each beat, extract a fixed WINDOW_LEN segment centered at the beat position (morphology input)
+    - Compute RR interval as the time (in seconds) since the previous beat
 
-    반환:
+    Returns:
       X: (N, WINDOW_LEN) float32
       y: (N,) int64  (0..4)
       rr: (N,) float32  (RR interval in seconds)
@@ -122,7 +121,7 @@ def extract_beats_with_rr(record_name: str, record_root: Path) -> tuple[np.ndarr
     half_before = WINDOW_LEN // 2
     half_after = WINDOW_LEN - half_before - 1
 
-    record_path = str(record_root / record_name)  # 확장자 없는 base + 디렉터리 포함
+    record_path = str(record_root / record_name)
 
     rec = wfdb.rdrecord(record_path, channels=[0])
     sig = rec.p_signal[:, 0].astype(np.float64)
@@ -138,18 +137,17 @@ def extract_beats_with_rr(record_name: str, record_root: Path) -> tuple[np.ndarr
             np.empty((0,), dtype=np.float32),
         )
 
-    # sampling rate (여기서 초 단위 RR을 만들기 위해 사용)
-    # wfdb record의 fs는 보통 float(또는 리스트)로 존재합니다.
+    # Sampling rate (to convert RR samples to seconds).
     try:
         fs = float(rec.fs)  # type: ignore[arg-type]
     except Exception:
-        fs = 360.0  # fallback: MIT-BIH는 흔히 360Hz로 알려져 있음
+        fs = 360.0  # fallback (MIT-BIH is commonly 360 Hz)
 
     xs: list[np.ndarray] = []
     ys: list[int] = []
     rr_list: list[float] = []
 
-    # RR은 "현재 beat i"와 "직전 beat i-1" 간 간격
+    # RR is the interval between the current beat i and the previous beat i-1.
     for i in range(1, len(positions)):
         pos = int(positions[i])
         prev_pos = int(positions[i - 1])
@@ -206,7 +204,7 @@ def extract_split(record_root: Path, split_records: list[int]) -> tuple[np.ndarr
         except FileNotFoundError:
             continue
         except Exception as e:
-            print(f"[경고] 기록 {r} 처리 중 오류: {e}", file=sys.stderr)
+            print(f"[WARN] Error while processing record {r}: {e}", file=sys.stderr)
             continue
         if len(y) == 0:
             continue
@@ -266,9 +264,9 @@ class ResidualBlock1D(nn.Module):
 
 class ResNet1DBackbone(nn.Module):
     """
-    ResNet-1D를 LSTM에 넣기 위해 'global pooling' 없이
-    feature map의 시간축 길이(T')를 유지합니다.
-    출력: (B, C, T')
+    ResNet-1D feature extractor.
+    Keeps the time dimension (T') instead of global pooling so it can be fed into an LSTM.
+    Output: (B, C, T')
     """
 
     def __init__(self, channels: int = 32) -> None:
@@ -293,15 +291,13 @@ class ResNet1DBackbone(nn.Module):
 
 class CNN_LSTM_RR(nn.Module):
     """
-    구성:
-      ResNet-1D backbone -> (B,C,T') feature sequence
-      LSTM: (B,T',C)로 변환 후 intra-beat temporal dynamics 학습
-      RR interval: 스칼라 입력을 작은 FC로 변환 후 LSTM representation과 concat
-      classifier: concat -> FC -> 5 classes
+    Architecture:
+      ResNet-1D backbone -> (B, C, T') feature sequence
+      LSTM: transpose to (B, T', C) and learn intra-beat temporal dynamics
+      RR interval: embed scalar RR with a small MLP and concatenate with the LSTM representation
+      Classifier: fused features -> FC -> 5 classes
 
-    RR interval은 V3에서의 false-positive를 줄이는 데 기여합니다.
-    같은 형태학적 패턴이라도, 직전 박과의 간격(RR)이 비정상적인 rhythm이면
-    모델이 더 신중하게(또는 반대로 확실하게) 분류할 수 있습니다.
+    RR interval injection can help reduce false positives by adding rhythm context beyond morphology.
     """
 
     def __init__(self, num_classes: int = NUM_CLASSES, channels: int = 32, lstm_hidden: int = 64) -> None:
@@ -336,7 +332,7 @@ class CNN_LSTM_RR(nn.Module):
 
         # LSTM returns: output (B,T',hidden), h_n (num_layers,B,hidden)
         out_seq, (h_n, _) = self.lstm(feat_seq)
-        # 마지막 hidden state 사용 (out_seq[:, -1, :] 와 동일한 의미)
+        # Use the last hidden state (equivalent to out_seq[:, -1, :]).
         seq_repr = h_n[-1]  # (B, hidden)
 
         rr_embed = self.rr_fc(rr)  # rr: (B,1) -> (B,16)
@@ -410,9 +406,10 @@ def main() -> None:
         found = find_mitdb_root(script_dir)
         if found is None:
             raise FileNotFoundError(
-                "RECORDS 파일을 찾지 못했습니다.\n"
-                "환경변수 MITDB_DIR 또는 mit-bih-arrhythmia-database-1.0.0 폴더 위치를 확인하세요.\n"
-                f"예: set MITDB_DIR={script_dir / 'mit-bih-arrhythmia-database-1.0.0' / 'mit-bih-arrhythmia-database-1.0.0'}"
+                "Could not find the `RECORDS` file.\n"
+                "Set MITDB_DIR, or verify the dataset folder location.\n"
+                "Example (PowerShell):\n"
+                "  $env:MITDB_DIR = (Resolve-Path './mit-bih-arrhythmia-database-1.0.0/mit-bih-arrhythmia-database-1.0.0').Path"
             )
         record_root = found
 
@@ -422,7 +419,9 @@ def main() -> None:
     # -----------------------------
     # Extract + cache
     # -----------------------------
-    cache_path = script_dir / f"mitbih_v4_cache_ds_window{WINDOW_LEN}.npz"
+    cache_dir = script_dir / "artifacts" / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_path = cache_dir / f"mitbih_v4_cache_ds_window{WINDOW_LEN}.npz"
     if cache_path.is_file():
         cache = np.load(cache_path, allow_pickle=False)
         X_train_raw = cache["X_train_raw"]
@@ -433,14 +432,14 @@ def main() -> None:
         rr_test_raw = cache["rr_test_raw"]
         print(f"Cache loaded: {cache_path.name}")
     else:
-        print("WFDB에서 heartbeat(+RR) 추출 중... (첫 실행은 시간이 걸릴 수 있음)")
+        print("Extracting heartbeats (+RR) from WFDB... (first run may take a while)")
         X_train_raw, y_train_raw, rr_train_raw = extract_split(record_root, DS1)
         X_test_raw, y_test_raw, rr_test_raw = extract_split(record_root, DS2)
         print(f"Train samples: {len(y_train_raw)}, Test samples: {len(y_test_raw)}")
         if len(y_train_raw) == 0 or len(y_test_raw) == 0:
             raise RuntimeError(
-                "학습 또는 테스트 박이 0개입니다. "
-                "DS1/DS2에 해당하는 record(.dat/.hea/.atr)가 로컬에 제대로 존재하는지 확인하세요."
+                "No beats extracted for train or test. "
+                "Verify that local records (.dat/.hea/.atr) exist for DS1/DS2."
             )
 
         np.savez_compressed(
@@ -471,7 +470,7 @@ def main() -> None:
     class_weights_tensor = torch.tensor(class_weights, dtype=torch.float32, device=device)
 
     # -----------------------------
-    # RR feature scaling (train mean/std 기준)
+    # RR feature scaling (normalize using train mean/std)
     # -----------------------------
     rr_mean = float(rr_train_raw.mean()) if len(rr_train_raw) else 0.0
     rr_std = float(rr_train_raw.std()) if len(rr_train_raw) else 1.0

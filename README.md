@@ -1,4 +1,4 @@
-# mit-bih-wfdb-aami-ecg-resnet-lstm-gradcam
+# wfdb-aami-ecg-arrhythmia-pipeline
 
 ## Overview
 
@@ -28,11 +28,17 @@ This repository provides end-to-end ECG processing, from R-peak centered heartbe
 
 All scripts are runnable directly from the repo root:
 
-- `mitbih_1dcnn_baseline.py` / `mitbih_1dcnn_wfdb.py` : V1
-- `mitbih_1dcnn_v2_smote.py` : V2 (SMOTE on training set; includes caution about synthetic overfitting)
-- `mitbih_1dcnn_v3_resnet.py` : V3 (ResNet-1D with AAMI split + class weights)
-- `mitbih_v4_resnet_lstm_rr.py` : V4 (ResNet-1D + LSTM + RR interval feature injection)
-- `mitbih_v5_resnet_lstm_rr_gradcam.py` : V5 (1D Grad-CAM on the last ResNet conv layer)
+- `train_cnn_kaggle_csv.py` : V1 (Kaggle CSV splits)
+- `train_cnn_wfdb_aami.py` : V1 (raw WFDB, AAMI DS1/DS2 inter-patient split)
+- `train_cnn_wfdb_smote.py` : V2 (SMOTE on training set; includes caution about synthetic overfitting)
+- `train_resnet1d_wfdb_aami.py` : V3 (ResNet-1D + class weights, AAMI DS1/DS2)
+- `train_resnet1d_lstm_rr_wfdb_aami.py` : V4 (ResNet-1D + LSTM + RR feature fusion)
+- `train_resnet1d_lstm_rr_gradcam_wfdb_aami.py` : V5 (1D Grad-CAM on the last ResNet conv layer)
+
+Artifacts are written to:
+
+- `artifacts/cache/` (WFDB extraction caches, `.npz`)
+- `artifacts/gradcam/` (Grad-CAM overlays, `.png`)
 
 ## Data
 
@@ -52,7 +58,8 @@ pip install -r requirements.txt
 ### 2) Set dataset path (if not using repo-root dataset folder)
 
 ```bash
-set MITDB_DIR=C:\path\to\mit-bih-arrhythmia-database-1.0.0\mit-bih-arrhythmia-database-1.0.0
+# PowerShell (recommended)
+$env:MITDB_DIR = (Resolve-Path './mit-bih-arrhythmia-database-1.0.0/mit-bih-arrhythmia-database-1.0.0').Path
 ```
 
 ### 3) Run models
@@ -60,16 +67,16 @@ set MITDB_DIR=C:\path\to\mit-bih-arrhythmia-database-1.0.0\mit-bih-arrhythmia-da
 From repo root:
 
 ```bash
-python mitbih_1dcnn_wfdb.py
-python mitbih_1dcnn_v2_smote.py
-python mitbih_1dcnn_v3_resnet.py
-python mitbih_v4_resnet_lstm_rr.py
-python mitbih_v5_resnet_lstm_rr_gradcam.py
+python train_cnn_wfdb_aami.py
+python train_cnn_wfdb_smote.py
+python train_resnet1d_wfdb_aami.py
+python train_resnet1d_lstm_rr_wfdb_aami.py
+python train_resnet1d_lstm_rr_gradcam_wfdb_aami.py
 ```
 
 ## Evaluation Results (Recorded Runs)
 
-The following metrics are from the run log `mit-bih-arrhythmia-Results.txt`:
+The following metrics are from the run log `reports/recorded-runs.txt`:
 
 | Version | Test Accuracy | Macro F1 |
 |---|---:|---:|
@@ -83,7 +90,7 @@ The following metrics are from the run log `mit-bih-arrhythmia-Results.txt`:
 
 V5 writes Grad-CAM overlays into:
 
-`gradcam_outputs/`
+`artifacts/gradcam/`
 
 ## Notes / Reproducibility
 

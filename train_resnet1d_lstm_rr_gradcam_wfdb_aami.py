@@ -1,17 +1,17 @@
 """
-MIT-BIH Arrhythmia (PhysioNet WFDB) — V5: 1D Grad-CAM (ResNet 마지막 Conv1d 기반)
+MIT-BIH Arrhythmia (PhysioNet WFDB) — V5: 1D Grad-CAM (based on the last Conv1d in the ResNet backbone)
 
-요구사항(요약)
-- V4와 동일한 데이터 로딩/전처리/AAMI inter-patient split/RR interval feature 유지
-- 모델도 동일: ResNet-1D backbone + LSTM + RR scalar injection
-- 10 epoch 학습/평가 이후, Grad-CAM으로 "모델이 어디를 보고 예측했는지"를 시각화
+Requirements (summary):
+- Same data loading / preprocessing / AAMI inter-patient split / RR feature as V4
+- Same model: ResNet-1D backbone + LSTM + RR scalar injection
+- After 10 epochs of training/evaluation, visualize "where the model looked" using Grad-CAM
 
-Grad-CAM 개념(간단히)
-1) 특정 타겟 레이어(여기서는 ResNet feature extractor의 마지막 Conv1d)의 feature map A를 구합니다.
-2) 예측에 사용한 클래스 스코어 y_c에 대해 A의 기울기 d(y_c)/d(A)를 구합니다.
-3) 각 채널 k에 대한 가중치 alpha_k = 평균풀링(mean_t)으로 계산합니다.
-4) CAM(t) = ReLU( sum_k alpha_k * A_k(t) ) 로 heatmap을 만듭니다.
-5) CAM을 입력 길이(WINDOW_LEN)로 upsample 후 ECG 위에 overlay합니다.
+Grad-CAM (high level):
+1) Get the feature map A from a target layer (here: the last Conv1d in the backbone).
+2) Compute the gradients d(y_c)/d(A) for the target class score y_c.
+3) Compute channel weights alpha_k by global-average-pooling gradients over time.
+4) CAM(t) = ReLU( sum_k alpha_k * A_k(t) ).
+5) Upsample CAM to the input length (WINDOW_LEN) and overlay it on the ECG waveform.
 """
 
 from __future__ import annotations
@@ -31,11 +31,11 @@ from torch.utils.data import DataLoader, TensorDataset
 try:
     import wfdb
 except ImportError as e:
-    raise SystemExit("wfdb 패키지가 필요합니다. 설치: pip install wfdb\n" + str(e)) from e
+    raise SystemExit("The `wfdb` package is required. Install with: pip install wfdb\n" + str(e)) from e
 
 
 # -----------------------------
-# Config (V4와 동일하게 유지)
+# Config (kept consistent with V4)
 # -----------------------------
 WINDOW_LEN = 187
 NUM_CLASSES = 5
@@ -65,7 +65,7 @@ def set_seed(seed: int) -> None:
 
 
 def find_mitdb_root(start: Path) -> Path | None:
-    """RECORDS 파일이 있는 mitdb 루트를 찾아 반환합니다."""
+    """Find the mitdb root directory containing the `RECORDS` file."""
     if (start / "RECORDS").is_file():
         return start
     for cand in start.rglob("RECORDS"):
@@ -112,8 +112,8 @@ def read_records_list(record_root: Path) -> list[str]:
 
 def extract_beats_with_rr(record_name: str, record_root: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    `.atr`의 beat 위치(R-peak proxy)에서 WINDOW_LEN 길이 heartbeat를 추출하고,
-    직전 beat과의 RR interval(샘플 간격을 fs로 나눈 seconds)을 함께 반환합니다.
+    Extract WINDOW_LEN heartbeats centered at `.atr` beat positions (R-peak proxies) and return
+    the RR interval (seconds since the previous beat) alongside each sample.
     """
     half_before = WINDOW_LEN // 2
     half_after = WINDOW_LEN - half_before - 1
@@ -143,7 +143,7 @@ def extract_beats_with_rr(record_name: str, record_root: Path) -> tuple[np.ndarr
     ys: list[int] = []
     rr_list: list[float] = []
 
-    # RR interval은 "현재 beat i"와 "직전 beat i-1"의 차이입니다.
+    # RR interval is the time difference between the current beat i and the previous beat i-1.
     for i in range(1, len(positions)):
         pos = int(positions[i])
         prev_pos = int(positions[i - 1])
@@ -182,7 +182,7 @@ def extract_beats_with_rr(record_name: str, record_root: Path) -> tuple[np.ndarr
 
 
 def extract_split(record_root: Path, split_records: list[int]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """AAMI DS1/DS2 기록 ID 리스트에 속하는 record만 heartbeat를 추출합니다."""
+    """Extract beats only from records listed in the AAMI DS1/DS2 split."""
     records_all = set(read_records_list(record_root))
     split_names = [str(x) for x in split_records if str(x) in records_all]
     if not split_names:
@@ -202,7 +202,7 @@ def extract_split(record_root: Path, split_records: list[int]) -> tuple[np.ndarr
         except FileNotFoundError:
             continue
         except Exception as e:
-            print(f"[경고] 기록 {r} 처리 중 오류: {e}", file=sys.stderr)
+            print(f"[WARN] Error while processing record {r}: {e}", file=sys.stderr)
             continue
         if len(y) == 0:
             continue
@@ -224,7 +224,7 @@ def extract_split(record_root: Path, split_records: list[int]) -> tuple[np.ndarr
 
 
 # -----------------------------
-# V4와 동일한 모델 구조
+# Same model architecture as V4
 # -----------------------------
 class ResidualBlock1D(nn.Module):
     def __init__(self, in_channels: int, out_channels: int, kernel_size: int = 5, stride: int = 1) -> None:
@@ -263,7 +263,7 @@ class ResidualBlock1D(nn.Module):
 class ResNet1DBackbone(nn.Module):
     """
     ResNet-1D feature extractor.
-    LSTM에 넣기 위해 global pooling 없이 time dimension을 유지해서 (B,C,T') 출력합니다.
+    Keeps the time dimension (no global pooling) so it can be fed into an LSTM, returning (B, C, T').
     """
 
     def __init__(self, channels: int = 32) -> None:
@@ -373,9 +373,9 @@ def evaluate(model: nn.Module, loader: DataLoader, device: torch.device) -> tupl
 # -----------------------------
 class GradCAM1D:
     """
-    1D Grad-CAM 구현.
-    target_layer의 feature map A와 gradient dScore/dA를 수집한 뒤,
-    alpha_k를 채널별로 평균내어 CAM을 생성합니다.
+    1D Grad-CAM implementation.
+    Collect activations A and gradients dScore/dA for a target layer, then compute per-channel
+    weights and produce a 1D CAM over time.
     """
 
     def __init__(self, model: nn.Module, target_layer: nn.Module) -> None:
@@ -407,12 +407,11 @@ class GradCAM1D:
     def generate_cam(self, x: torch.Tensor, rr: torch.Tensor, class_idx: int, window_len: int) -> np.ndarray:
         """
         x: (1,1,L), rr: (1,1)
-        class_idx: 설명할 클래스(여기서는 predicted class)
+        class_idx: class to explain (typically the predicted class)
         return: cam (L,) numpy
         """
-        # cudnn RNN/LSTM의 backward는 PyTorch에서 `train()` 모드에서만 동작하는 경우가 있습니다.
-        # 따라서 여기서는 model train 상태로 잠깐 전환한 뒤, 시각화 안정화를 위해
-        # Dropout/BatchNorm 통계 업데이트는 eval로 고정합니다.
+        # cuDNN RNN/LSTM backward can require `train()` mode in some PyTorch builds.
+        # Temporarily switch to train, but keep Dropout/BatchNorm in eval for stable visualization.
         was_training = self.model.training
         self.model.train()
         for m in self.model.modules():
@@ -426,24 +425,24 @@ class GradCAM1D:
         score.backward()
 
         if self.activations is None or self.gradients is None:
-            raise RuntimeError("Grad-CAM을 위해 activations/gradients가 수집되지 않았습니다.")
+            raise RuntimeError("Grad-CAM failed: activations/gradients were not captured.")
 
         A = self.activations  # (1, C, T')
         dA = self.gradients  # (1, C, T')
 
-        # alpha_k: gradients를 시간축으로 평균풀링 (B,C)
+        # alpha_k: global-average-pool gradients over time -> (B, C)
         alpha = dA.mean(dim=2)  # (1, C)
 
         # weights * activations sum over channels => (1, T')
         cam_1d = (alpha[:, :, None] * A).sum(dim=1)  # (1, T')
         cam_1d = F.relu(cam_1d)
 
-        # 입력 길이(window_len)로 upsample
+        # Upsample to the input length (window_len)
         cam_up = F.interpolate(cam_1d.unsqueeze(1), size=window_len, mode="linear", align_corners=False)
         cam_up = cam_up.squeeze(0).squeeze(0)  # (L,)
 
         cam_np = cam_up.detach().cpu().numpy()
-        # 시각화 안정화를 위해 min-max 정규화
+        # Min-max normalize for stable visualization
         cam_min, cam_max = float(cam_np.min()), float(cam_np.max())
         if cam_max - cam_min > 1e-8:
             cam_np = (cam_np - cam_min) / (cam_max - cam_min)
@@ -454,7 +453,7 @@ class GradCAM1D:
 
 def plot_ecg_with_cam(ecg_1d: np.ndarray, cam_1d: np.ndarray, title: str, save_path: Path) -> None:
     """
-    ECG 선 그래프 위에 cam heatmap(1D)을 배경으로 overlay합니다.
+    Overlay a 1D CAM heatmap as background over the ECG waveform line plot.
     """
     ecg = ecg_1d.astype(np.float32)
     cam = cam_1d.astype(np.float32)
@@ -462,14 +461,14 @@ def plot_ecg_with_cam(ecg_1d: np.ndarray, cam_1d: np.ndarray, title: str, save_p
     fig, ax = plt.subplots(figsize=(10, 3))
     x = np.arange(len(ecg))
 
-    # 기존 ECG line
+    # ECG waveform line
     y_min, y_max = float(ecg.min()), float(ecg.max())
     if abs(y_max - y_min) < 1e-8:
         y_min, y_max = -1.0, 1.0
 
     ax.plot(x, ecg, color="black", linewidth=1.0, label="ECG")
 
-    # cam을 2D(1, L)로 만들어 imshow으로 배경 overlay
+    # Convert cam to 2D (1, L) and overlay via imshow
     ax.imshow(
         cam[None, :],
         aspect="auto",
@@ -502,9 +501,10 @@ def main() -> None:
         found = find_mitdb_root(script_dir)
         if found is None:
             raise FileNotFoundError(
-                "RECORDS 파일을 찾지 못했습니다.\n"
-                "환경변수 MITDB_DIR을 설정하거나, mit-bih-arrhythmia-database-1.0.0 폴더 위치를 확인하세요.\n"
-                f"예: set MITDB_DIR={script_dir / 'mit-bih-arrhythmia-database-1.0.0' / 'mit-bih-arrhythmia-database-1.0.0'}"
+                "Could not find the `RECORDS` file.\n"
+                "Set MITDB_DIR, or verify the dataset folder location.\n"
+                "Example (PowerShell):\n"
+                "  $env:MITDB_DIR = (Resolve-Path './mit-bih-arrhythmia-database-1.0.0/mit-bih-arrhythmia-database-1.0.0').Path"
             )
         record_root = found
 
@@ -512,9 +512,11 @@ def main() -> None:
     print(f"MITDB root: {record_root}")
 
     # -----------------------------
-    # Extract + cache (V4와 동일 로직)
+    # Extract + cache (same logic as V4)
     # -----------------------------
-    cache_path = script_dir / f"mitbih_v5_cache_ds_window{WINDOW_LEN}.npz"
+    cache_dir = script_dir / "artifacts" / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_path = cache_dir / f"mitbih_v5_cache_ds_window{WINDOW_LEN}.npz"
     if cache_path.is_file():
         cache = np.load(cache_path, allow_pickle=False)
         X_train_raw = cache["X_train_raw"]
@@ -525,12 +527,12 @@ def main() -> None:
         rr_test_raw = cache["rr_test_raw"]
         print(f"Cache loaded: {cache_path.name}")
     else:
-        print("WFDB에서 heartbeat(+RR) 추출 중... (첫 실행은 시간이 걸릴 수 있음)")
+        print("Extracting heartbeats (+RR) from WFDB... (first run may take a while)")
         X_train_raw, y_train_raw, rr_train_raw = extract_split(record_root, DS1)
         X_test_raw, y_test_raw, rr_test_raw = extract_split(record_root, DS2)
         print(f"Train samples: {len(y_train_raw)}, Test samples: {len(y_test_raw)}")
         if len(y_train_raw) == 0 or len(y_test_raw) == 0:
-            raise RuntimeError("학습 또는 테스트 박이 0개입니다. 로컬 .dat/.hea/.atr 존재 여부를 확인하세요.")
+            raise RuntimeError("No beats extracted for train or test. Verify local .dat/.hea/.atr files exist.")
 
         np.savez_compressed(
             cache_path,
@@ -544,7 +546,7 @@ def main() -> None:
         print(f"Cache saved: {cache_path.name}")
 
     # -----------------------------
-    # Class weights (V4 동일: train distribution 기반)
+    # Class weights (same as V4: based on train distribution)
     # -----------------------------
     counts = np.bincount(y_train_raw, minlength=NUM_CLASSES).astype(np.int64)
     total = counts.sum()
@@ -560,7 +562,7 @@ def main() -> None:
     class_weights_tensor = torch.tensor(class_weights, dtype=torch.float32, device=device)
 
     # -----------------------------
-    # RR scaling (train mean/std로 정규화)
+    # RR scaling (normalize using train mean/std)
     # -----------------------------
     rr_mean = float(rr_train_raw.mean()) if len(rr_train_raw) else 0.0
     rr_std = float(rr_train_raw.std()) if len(rr_train_raw) else 1.0
@@ -624,34 +626,34 @@ def main() -> None:
     # -----------------------------
     # V5: Grad-CAM for correctly predicted minority-class samples
     # -----------------------------
-    # minority 예시: S(1), V(2), (필요시 F(3), Q(4))
+    # Minority classes: S(1), V(2), optionally F(3), Q(4)
     minority_preferred = [1, 2, 3, 4]
     correct_mask = (y_true == y_pred)
     minority_mask = np.isin(y_true, minority_preferred)
 
     candidate_indices = np.where(correct_mask & minority_mask)[0]
     if len(candidate_indices) < 3:
-        # 그래도 부족하면, 0 제외 전체에서 정답 맞춘 샘플로 확장
+        # If still too few, expand to any correctly predicted non-N samples.
         candidate_indices = np.where(correct_mask & (y_true != 0))[0]
 
     if len(candidate_indices) == 0:
-        print("\nGrad-CAM 시각화 대상이 없습니다(정답을 맞춘 minority 샘플이 0개).")
+        print("\nNo Grad-CAM targets found (0 correctly predicted minority samples).")
         return
 
-    # 재현성 위해 shuffle 후 최대 5개 선택
+    # Shuffle deterministically and select up to 5 samples.
     rng = np.random.RandomState(RANDOM_SEED)
     rng.shuffle(candidate_indices)
-    selected = candidate_indices[:5]  # 3~5개를 목표로 5개까지
+    selected = candidate_indices[:5]
 
-    # 타겟 레이어: ResNet backbone의 마지막 Conv1d
-    # ResidualBlock1D 내부 conv2가 가장 마지막 Conv1d로 볼 수 있으므로 layer3.conv2를 사용
+    # Target layer: the last Conv1d in the backbone.
+    # Use layer3.conv2 as the final Conv1d within the residual stack.
     target_layer = model.backbone.layer3.conv2
     gradcam = GradCAM1D(model, target_layer)
 
-    out_dir = script_dir / "gradcam_outputs"
+    out_dir = script_dir / "artifacts" / "gradcam"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"\nGrad-CAM 생성: {len(selected)}개 샘플 저장 → {out_dir}")
+    print(f"\nGenerating Grad-CAM for {len(selected)} sample(s) -> {out_dir}")
     try:
         for idx_i, ds_index in enumerate(selected, start=1):
             true_c = int(y_true[ds_index])
@@ -660,21 +662,21 @@ def main() -> None:
             x_np = X_test_raw[ds_index].astype(np.float32)  # (WINDOW_LEN,)
             rr_np = rr_test_norm[ds_index].astype(np.float32)  # scalar
 
-            # 모델 입력 텐서 (batch=1)
+            # Model inputs (batch=1)
             x_t = torch.from_numpy(x_np.reshape(1, 1, WINDOW_LEN)).to(device)
             rr_t = torch.from_numpy(np.array([[rr_np]], dtype=np.float32)).to(device)
 
-            # predicted class 기준 Grad-CAM
+            # Grad-CAM w.r.t. the predicted class
             cam = gradcam.generate_cam(x_t, rr_t, class_idx=pred_c, window_len=WINDOW_LEN)
 
             title = f"True: {CLASS_NAMES[true_c]}  |  Pred: {CLASS_NAMES[pred_c]}"
             save_path = out_dir / f"gradcam_sample{idx_i}_idx{ds_index}_true{true_c}_pred{pred_c}.png"
             plot_ecg_with_cam(x_np, cam, title=title, save_path=save_path)
     finally:
-        # hooks 제거 (요구사항)
+        # Remove hooks.
         gradcam.remove_hooks()
 
-    print("Grad-CAM 완료.")
+    print("Grad-CAM done.")
 
 
 if __name__ == "__main__":

@@ -1,13 +1,13 @@
 """
-MIT-BIH 원본 WFDB(.dat/.hea/.atr)만으로 5클래스 ECG 분류 — 1D CNN 베이스라인.
+MIT-BIH ECG classification from raw WFDB files (.dat/.hea/.atr) — 1D CNN baseline (AAMI 5-class).
 
-- PhysioNet 형식: `RECORDS` 목록의 기록 ID별로 `NNN.dat`, `NNN.hea`, `NNN.atr` 필요
-- ML-II 리드만 사용, R-peak 기준 187샘플 윈도(360 Hz 기준 흔한 설정)
-- AAMI 5클래스 매핑: N(0), S(1), V(2), F(3), Q(4) — Kaggle CSV와 동일한 심볼 묶음
+- PhysioNet WFDB format: for each record ID in `RECORDS`, you need `NNN.dat`, `NNN.hea`, `NNN.atr`
+- Uses ML-II lead only; extracts a 187-sample window centered at the annotation beat index (commonly used with 360 Hz data)
+- AAMI 5-class mapping: N(0), S(1), V(2), F(3), Q(4)
 
-환경변수:
-  MITDB_DIR   : RECORDS 파일이 있는 mitdb 루트 폴더 (미설정 시 스크립트 기준 자동 탐색)
-  MITBIH_DOWNLOAD=1 : .dat 없는 DS1/DS2 기록을 PhysioNet에서 자동 다운로드 (시간·용량 소요)
+Environment variables:
+  MITDB_DIR: mitdb root directory that contains the WFDB `RECORDS` file (auto-discovered near the script if unset)
+  MITBIH_DOWNLOAD=1: auto-download missing DS1/DS2 records from PhysioNet (slow, large download)
 """
 
 from __future__ import annotations
@@ -25,10 +25,10 @@ try:
     import wfdb
 except ImportError as e:
     raise SystemExit(
-        "wfdb 패키지가 필요합니다. 설치: pip install wfdb\n" + str(e)
+        "The `wfdb` package is required. Install with: pip install wfdb\n" + str(e)
     ) from e
 
-from mitbih_1dcnn_baseline import (
+from train_cnn_kaggle_csv import (
     BATCH_SIZE,
     ECG1DCNN,
     LEARNING_RATE,
@@ -41,7 +41,7 @@ from mitbih_1dcnn_baseline import (
 
 RANDOM_SEED = 42
 
-# 표준 inter-patient 분할 (DS1 학습 / DS2 테스트)
+# Standard inter-patient split (DS1 train / DS2 test)
 DS1 = [
     "101",
     "106",
@@ -91,14 +91,14 @@ DS2 = [
     "234",
 ]
 
-# 187 샘플: R-peak 앞 99 + 뒤 87 (포함) = 187
+# 187 samples: 99 before R-peak + 87 after (inclusive) = 187
 HALF_BEFORE = 99
 HALF_AFTER = 87
 WINDOW = HALF_BEFORE + HALF_AFTER + 1  # 187
 
 
 def find_mitdb_root(start: Path) -> Path | None:
-    """RECORDS 파일이 있는 mitdb 루트(스크립트 하위 또는 상위)."""
+    """Find the mitdb root directory containing the `RECORDS` file."""
     if (start / "RECORDS").is_file():
         return start
     for cand in start.rglob("RECORDS"):
@@ -111,7 +111,7 @@ def find_mitdb_root(start: Path) -> Path | None:
 
 
 def symbol_to_class(sym: str) -> int | None:
-    """MIT-BIH atr 심볼 → 5클래스. 매핑 불가면 None (건너뜀)."""
+    """Map MIT-BIH annotation symbols to AAMI 5 classes. Returns None for unsupported symbols."""
     if sym in {"N", "L", "R", "e", "j"}:
         return 0
     if sym in {"A", "a", "J", "S"}:
@@ -126,7 +126,7 @@ def symbol_to_class(sym: str) -> int | None:
 
 
 def normalize_beat(seg: np.ndarray) -> np.ndarray:
-    """박 단위 min-max [0, 1] (Kaggle 전처리와 유사한 스케일)."""
+    """Per-beat min-max normalization to [0, 1] (similar to common Kaggle preprocessing)."""
     seg = seg.astype(np.float64)
     mn, mx = seg.min(), seg.max()
     if mx - mn < 1e-8:
@@ -136,12 +136,12 @@ def normalize_beat(seg: np.ndarray) -> np.ndarray:
 
 def extract_beats_from_record(record_name: str, record_dir: str | Path) -> tuple[np.ndarray, np.ndarray]:
     """
-    한 기록에서 ML-II 신호를 읽고, atr 주석의 각 박에 대해 187샘플 윈도를 추출.
-    반환: X (N, 187), y (N,)
+    Read ML-II from a single record and extract 187-sample windows centered at each annotated beat.
+    Returns: X (N, 187), y (N,)
     """
     record_dir = Path(record_dir)
-    # 로컬 WFDB: 경로에 '.'가 있으면 pn_dir=... 가 PhysioNet URL로 오인될 수 있음 →
-    # record_name에 디렉터리까지 합친 경로(확장자 없음)만 넘기고 pn_dir는 쓰지 않음.
+    # Local WFDB: if the path contains '.', wfdb may treat pn_dir as a PhysioNet URL.
+    # Pass a full local base path (without extension) and do not set pn_dir.
     record_path = str(record_dir / record_name)
     rec = wfdb.rdrecord(record_path, channels=[0])
     sig = rec.p_signal[:, 0].astype(np.float64)
@@ -179,13 +179,13 @@ def records_with_dat(record_root: Path, record_ids: list[str]) -> list[str]:
 
 
 def maybe_download_missing(record_root: Path, wanted: list[str]) -> None:
-    """MITBIH_DOWNLOAD=1 일 때만 PhysioNet에서 부족한 기록 다운로드."""
+    """Download missing records from PhysioNet only when MITBIH_DOWNLOAD=1 is set."""
     if os.environ.get("MITBIH_DOWNLOAD", "").strip() not in {"1", "true", "yes"}:
         return
     missing = [r for r in wanted if not (record_root / f"{r}.dat").is_file()]
     if not missing:
         return
-    print(f"PhysioNet에서 기록 {len(missing)}개 다운로드 중... (시간이 걸릴 수 있음)")
+    print(f"Downloading {len(missing)} record(s) from PhysioNet... (this may take a while)")
     wfdb.dl_database("mitdb", dl_dir=str(record_root), records=missing)
 
 
@@ -196,9 +196,9 @@ def build_datasets(
     have_dat = records_with_dat(record_root, record_ids)
     if not have_dat:
         raise FileNotFoundError(
-            f"신호 파일(.dat)이 없습니다: {record_root}\n"
-            "PhysioNet MIT-BIH Arrhythmia Database 전체를 받거나, "
-            "환경변수 MITBIH_DOWNLOAD=1 로 자동 다운로드를 켜 보세요."
+            f"Missing signal files (.dat) under: {record_root}\n"
+            "Download the full PhysioNet MIT-BIH Arrhythmia Database locally, or enable "
+            "auto-download by setting MITBIH_DOWNLOAD=1."
         )
 
     want_ds = sorted(set(DS1 + DS2), key=int)
@@ -210,8 +210,8 @@ def build_datasets(
 
     if not train_recs or not test_recs:
         print(
-            "경고: DS1/DS2 중 한쪽에 .dat가 없어 inter-patient 분할을 쓸 수 없습니다. "
-            "가능한 모든 기록에서 박을 모은 뒤 80/20 무작위 분할합니다.",
+            "Warning: DS1/DS2 split cannot be enforced because one side is missing .dat files. "
+            "Falling back to an 80/20 random split across the available records.",
             file=sys.stderr,
         )
         use = sorted(have_dat, key=int)
@@ -220,7 +220,7 @@ def build_datasets(
         n_train = max(1, int(0.8 * len(use)))
         train_recs, test_recs = use[:n_train], use[n_train:]
         if not test_recs:
-            # 기록이 1개뿐이면 박 단위 분할
+            # If there's only one record, split at the beat level.
             X_all, y_all = np.empty((0, WINDOW), np.float32), np.empty((0,), np.int64)
             for r in use:
                 x, y = extract_beats_from_record(r, record_root)
@@ -255,8 +255,8 @@ def build_datasets(
 
     if len(y_train) == 0 or len(y_test) == 0:
         raise RuntimeError(
-            "학습 또는 테스트 박이 0개입니다. .dat/.atr가 있는 기록이 더 필요합니다. "
-            "MITBIH_DOWNLOAD=1 로 전체 기록을 받을 수 있습니다."
+            "No beats were extracted for train or test. More records with .dat/.atr may be required. "
+            "You can set MITBIH_DOWNLOAD=1 to download missing records."
         )
 
     X_train = X_train.reshape(-1, 1, WINDOW)
@@ -280,9 +280,10 @@ def main() -> None:
         found = find_mitdb_root(script_dir)
         if found is None:
             raise FileNotFoundError(
-                "RECORDS 파일이 있는 MIT-BIH(mitdb) 폴더를 찾지 못했습니다.\n"
-                "환경변수 MITDB_DIR 에 전체 경로를 지정하세요.\n"
-                f"예: set MITDB_DIR={script_dir / 'mit-bih-arrhythmia-database-1.0.0' / 'mit-bih-arrhythmia-database-1.0.0'}"
+                "Could not find a MIT-BIH (mitdb) directory containing the `RECORDS` file.\n"
+                "Set the MITDB_DIR environment variable to the mitdb root path.\n"
+                "Example (PowerShell):\n"
+                "  $env:MITDB_DIR = (Resolve-Path './mit-bih-arrhythmia-database-1.0.0/mit-bih-arrhythmia-database-1.0.0').Path"
             )
         record_root = found
 

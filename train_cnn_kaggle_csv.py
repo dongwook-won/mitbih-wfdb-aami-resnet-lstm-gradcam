@@ -10,6 +10,7 @@ Each row: columns 0..186 = signal (187 samples), column 187 = label (0..4).
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -21,9 +22,10 @@ from torch.utils.data import DataLoader, TensorDataset
 # -----------------------------------------------------------------------------
 # Paths: CSV files (Kaggle-style MIT-BIH preprocessed splits)
 # -----------------------------------------------------------------------------
-DATA_DIR = os.path.dirname(os.path.abspath(__file__))
-TRAIN_CSV = os.path.join(DATA_DIR, "mitbih_train.csv")
-TEST_CSV = os.path.join(DATA_DIR, "mitbih_test.csv")
+REPO_ROOT = Path(__file__).resolve().parent
+DATA_DIR = Path(os.environ.get("KAGGLE_CSV_DIR", str(REPO_ROOT / "data" / "kaggle"))).expanduser()
+TRAIN_CSV = str(DATA_DIR / "mitbih_train.csv")
+TEST_CSV = str(DATA_DIR / "mitbih_test.csv")
 
 # Hyperparameters (fixed per requirements)
 BATCH_SIZE = 64
